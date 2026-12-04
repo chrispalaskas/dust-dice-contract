@@ -43,6 +43,12 @@ FLOOR: `claimTimeout` at k=11 was rejected by the node 1,610 times in live play 
 **proof-size** floor and proof size follows k, so k is the only reliable lever — raising the
 ledger padding does not work (§0.4).
 
+> **Superseded 2026-09-18.** The SRS ceiling described here is not real: k=16 and k=17
+> circuits prove and land on this same stack, because the proof server downloads any
+> published degree on demand (k=0..25). See [srs-ceiling.md](srs-ceiling.md). What the
+> ceiling cost is still right as a COST — about five seconds per step of k per call — so
+> the decisions below remain reasonable trade-offs; they were not forced.
+
 | circuit        | caller   |   k | instructions | public inputs | prover key | headroom           |
 | -------------- | -------- | --: | -----------: | ------------: | ---------: | ------------------ |
 | `join`         | player   |  14 |          830 |             3 |  5,208,806 | 1 step             |
@@ -671,14 +677,14 @@ Every hash a move runs is now `transientHash` (Poseidon) or goes straight into `
 are unchanged; only the primitive changed. The seed and invite commitments stay on
 `persistentHash` because no move circuit runs them.
 
-| circuit            | before (k, rows) | after (k, rows) | prover key       |
-| ------------------ | ---------------- | --------------- | ---------------- |
-| Yacht `playerMove` | 16, 39,196       | 14, 10,065      | 98.6 -> 16.8 MB  |
-| Yacht `join`       | 14, 8,296        | 13, 4,737       | 22.6 -> 11.3 MB  |
-| Yacht `eliminate`  | 14, 11,049       | 13, 7,490       | 24.7 -> 12.3 MB  |
-| BG `move`          | 15, 22,386       | 14, 9,933       | 45.2 -> 14.2 MB  |
-| BG `openingMove`   | 15, 22,413       | 14, 9,960       | 45.2 -> 14.2 MB  |
-| BG `reveal`        | 13, 8,061        | 10, 965         | 11.3 -> 0.9 MB   |
+| circuit            | before (k, rows) | after (k, rows) | prover key      |
+| ------------------ | ---------------- | --------------- | --------------- |
+| Yacht `playerMove` | 16, 39,196       | 14, 10,065      | 98.6 -> 16.8 MB |
+| Yacht `join`       | 14, 8,296        | 13, 4,737       | 22.6 -> 11.3 MB |
+| Yacht `eliminate`  | 14, 11,049       | 13, 7,490       | 24.7 -> 12.3 MB |
+| BG `move`          | 15, 22,386       | 14, 9,933       | 45.2 -> 14.2 MB |
+| BG `openingMove`   | 15, 22,413       | 14, 9,960       | 45.2 -> 14.2 MB |
+| BG `reveal`        | 13, 8,061        | 10, 965         | 11.3 -> 0.9 MB  |
 
 Why it is sound:
 

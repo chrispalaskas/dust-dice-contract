@@ -31,6 +31,12 @@ paying ~20-30 s of prove+submit+inclusion. The dice feel arrives at chain speed.
      the ledger's proof machinery (`transient-crypto/src/proofs.rs`, zkir) has no aggregation
      surface. Source-verified 2026-09-02.
 
+> **Superseded 2026-09-18.** The SRS ceiling described here is not real: k=16 and k=17
+> circuits prove and land on this same stack, because the proof server downloads any
+> published degree on demand (k=0..25). See [srs-ceiling.md](srs-ceiling.md). What the
+> ceiling cost is still right as a COST — about five seconds per step of k per call — so
+> the decisions below remain reasonable trade-offs; they were not forced.
+
 ## The design that works
 
 A state-channel-style overlay. The interaction moves off-chain; the verification stays

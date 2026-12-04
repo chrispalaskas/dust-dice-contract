@@ -26,8 +26,8 @@ The constructor's LAST argument, `house: UserAddress`, sealed as `house`, makes 
 table** when it is not all zero: the site's bot plays a person, the person's stake is a fee that
 is never returned, and the bot never gains or loses NIGHT (§6, "Practice tables"). All zero is an
 ordinary table, and everything else in this document applies unchanged. Argument order:
-`(id, stake, seats, rakeTo, seedCommit, turnTimeout, tableTimeout, fast, startAfter, invite,
-house)`.
+`(id, stake, seats, rakeTo, vrfPk, turnTimeout, tableTimeout, fast, startAfter, invite,
+houseAddr)`.
 
 ```
 filling ──(start: abortTable)──> playing ──(closeRound at round 12)──> playing, openRound == 13
@@ -122,14 +122,16 @@ commitment (`tableSeatOf` in `@dust-dice/contract`), never by this number.
 - **A join never starts the table** — it cannot know it is the last. `abortTable` does (below):
   the operator sends it the moment every seat is taken, and anybody may.
 
-### `playerMove(seat, kind, entropy, mask, category): Uint<8>`
+### `playerMove(seat, kind, entropy, mask, category, nextBlinded): Uint<8>`
 
 ```
-seat:     Uint<8>            the seat index returned by join
-kind:     Uint<8>            0 = open, 1 = hold, 2 = score
-entropy:  Bytes<32>          forced entropy on open; 32 zero bytes otherwise
-mask:     Vector<5, Boolean> the hold on a hold; all-false otherwise
-category: Uint<8>            0..12 on a score; 0 otherwise
+seat:        Uint<8>            the seat index returned by join
+kind:        Uint<8>            0 = open, 1 = hold, 2 = score
+entropy:     Bytes<32>          forced entropy on open; 32 zero bytes otherwise
+mask:        Vector<5, Boolean> the hold on a hold; all-false otherwise
+category:    Uint<8>            0..12 on a score; 0 otherwise
+nextBlinded: JubjubPoint        the blinded VRF query for the roll this move asks for (B = rho*P);
+                                unused on a score
 ```
 
 Returns the seat's **next stage**, so a client can drive the state machine off the return value.
@@ -267,7 +269,7 @@ seat keeps its whole `tier` and any other seat keeps nothing — its stake stays
 rake. A leaver's stake is sent to the house if it is the house's and to the rake address
 otherwise. The return value is what the seat itself gets back.
 
-### `settle(seed: Bytes<32>, q: Uint<64>, r: Uint<64>): Uint<8>` — anyone
+### `settle(vrfSecret: Field, q: Uint<64>, r: Uint<64>): Uint<8>` — anyone
 
 Pays the winner `pot - q` and the rake `q`. Returns the winning seat.
 
@@ -279,9 +281,9 @@ Pays the winner `pot - q` and the rake `q`. Returns the winning seat.
   operator's policy prefers eliminating a delinquent survivor (reaching `abandoned`, where every
   penalty is waived) over crowning them.
 - `q * 100 + r == pot`, `r < 100`. The remainder goes to the winner.
-- **`seed` is public here** and must open `seedCommitment` — unless
-  `blockTimeGt(roundDeadline + tableTimeoutSecs)`, past which the check is waived and
-  `revealedSeed` stays all-zero. See §7.
+- **`vrfSecret` is public here** and must open the sealed key: `vrfSecret * G == vrfPublicKey`
+  — unless `blockTimeGt(roundDeadline + tableTimeoutSecs)`, past which the check is waived and
+  `revealedVrfSecret` stays zero. See §7.
 - Eliminated seats cannot win. **Declares no time.**
 - **At a practice table no winner is paid.** The winner is still decided and recorded, but the
   pot goes `tier` per house seat still in the game to `house` and the rest to the rake address
@@ -373,15 +375,16 @@ storefront tables. Three steps, two of them the operator's ops endpoint (`servic
 
 1. **Reserve** — `POST /tables/reserve {fast, inviteHash, seats, stake, turnTimeoutSecs,
 startAfterSecs}`. The operator validates the options against the contract's limits, generates
-   and persists the dice seed, and answers with every constructor argument: `tableId`,
-   `seedCommitment`, its `rakeAddress`, and the validated stake/seats/clocks/mode/invite. Nothing
-   is deployed. The reservation expires in 15 minutes (`RESERVATION_TTL_MS`), seed dropped.
+   and persists the table's 32 secret bytes (its VRF secret is derived from them,
+   `vrfSecretFromSeed`), and answers with every constructor argument: `tableId`, the table's
+   `vrfPublicKey`, its `rakeAddress`, and the validated stake/seats/clocks/mode/invite. Nothing
+   is deployed. The reservation expires in 15 minutes (`RESERVATION_TTL_MS`), secret dropped.
 2. **Deploy** — the creator's wallet deploys `table.compact` with exactly those arguments
    (`signerGateway.deployTable`, the same balance-and-submit path as every call; Moth balances a
    deploy without special handling — measured 23 s, block 11454 on the main devnet). The deploy
    carries nine verifier keys: ~43 KB against ~10 KB for a call, fee ≈ 9.9 × 10^15 DUST units.
 3. **Register** — `POST /tables/register {tableId, address}`. The operator reads the SEALED ledger
-   fields of the deployed contract (`Chain.seal`: tableId, seedCommitment, rakeAddress, tier,
+   fields of the deployed contract (`Chain.seal`: tableId, vrfPublicKey, rakeAddress, tier,
    seatLimit, turnTimeoutSecs, tableTimeoutSecs, fastMode, startAfterSecs, inviteHash) and
    compares each with its reservation. One mismatch — a creator who substituted their own rake
    address, say — and the table is refused with the field named; the reservation survives so an
@@ -396,8 +399,8 @@ the creator's address as `rakeAddress` (`20f117aa…`, 18 s) was refused at regi
 and seated the code holder._
 
 The creator can put anything into the deploy; what they cannot do is make the operator drive it.
-A table is dead without the seed behind its commitment, so a table the operator refuses is a
-contract nobody can play. Registration trusts the chain, never the request body.
+A table is dead without the VRF secret behind its sealed public key (nobody else can answer its
+roll queries), so a table the operator refuses is a contract nobody can play. Registration trusts the chain, never the request body.
 
 **Who calls it.** The START branch is permissionless, and since 2026-09-04 the operator daemon
 deliberately never calls `abortTable` while it holds: the players decide when to begin (the UI's
@@ -418,21 +421,23 @@ working as designed._
 
 ## 3. What the client computes, and what the circuit derives
 
-| Value                | Who computes it | How                                                                  |
-| -------------------- | --------------- | -------------------------------------------------------------------- |
-| `sk_s`               | player          | 32 fresh CSRNG bytes, **one per table**, never reused                |
-| `C_s`                | circuit         | `entropyKeyCommitment(tableId, sk)` at join                          |
-| `entropy` for a turn | **player**      | `forcedEntropyTs(sk, tableId, openRound)` — and re-proved in-circuit |
-| `mixed`              | circuit         | `mixEntropy(entropy, roundDigest)`, latched by `resolveRoll1`        |
-| the dice             | circuit         | from the seed; the client can only _predict_ them with the seed      |
-| `mask`               | **player**      | free choice, after seeing the dice                                   |
-| `category`           | **player**      | free choice, subject to the joker rules                              |
-| penalty `q`, `rem`   | **caller**      | `tier * (round + 1)` divided by 13 — Compact has no division         |
-| rake `q`, `r`        | **caller**      | `pot` divided by 100 at settle; `tier` by 100 at abortTable          |
-| seed commitment      | operator        | `seedCommitmentTs(tableId, seed)` **before the table opens**         |
+| Value                | Who computes it | How                                                                     |
+| -------------------- | --------------- | ----------------------------------------------------------------------- |
+| `sk_s`               | player          | 32 fresh CSRNG bytes, **one per table**, never reused                   |
+| `C_s`                | circuit         | `entropyKeyCommitment(tableId, sk)` at join                             |
+| `entropy` for a turn | **player**      | `forcedEntropyTs(sk, tableId, openRound)` — and re-proved in-circuit    |
+| `mixed`              | circuit         | `mixEntropy(entropy, roundDigest)`, latched by the open                 |
+| the VRF query `B`    | **player**      | `rho * P`, `P = vrfInputPoint(...)`, `rho = vrfBlindingFor(...)`        |
+| the VRF answer `S`   | operator        | `x * B`, with a DLEQ proof against `vrfPublicKey` (`resolveRoll`)       |
+| the dice             | circuit         | from `Gamma = S / rho`, unblinded by the player's next move             |
+| `mask`               | **player**      | free choice, after seeing the dice                                      |
+| `category`           | **player**      | free choice, subject to the joker rules                                 |
+| penalty `q`, `rem`   | **caller**      | `tier * (round + 1)` divided by 13 — Compact has no division            |
+| rake `q`, `r`        | **caller**      | `pot` divided by 100 at settle; `tier` by 100 at abortTable             |
+| `vrfPublicKey`       | operator        | `x * G`, `x = vrfSecretFromSeed(32 secret bytes)`, **sealed at deploy** |
 
 Mirrors live in `@dust-dice/contract`: `forcedEntropyTs`, `entropyKeyCommitmentTs`,
-`seedCommitmentTs`, `mixEntropyTs`, `firstRollTs`, `rerollUnderMaskTs`, `mergeStreamTs`,
+the VRF helpers in `vrf.ts`, `mixEntropyTs`, `firstRollTs`, `rerollUnderMaskTs`, `mergeStreamTs`,
 `replayTurnTs`, `genesisDigestTs`, `joinDigestTs`, `roundDigestTs`, `eliminateDigestTs`,
 `redeemDigestTs`, `finalDigestTs`.
 
@@ -445,9 +450,21 @@ rules. Use either to show "what would these dice score in each box" without a tr
 ### The dice, exactly
 
 ```
-mixed  = H("dust-dice:v1:mix",  entropy_s(r), roundDigest_r)
-roll k = deriveDice(H("dust-dice:v1:roll", tableId, seed, mixed, r, k))     k = 0, 1, 2
+mixed   = H("dust-dice:v1:mix", entropy_s(r), roundDigest_r)
+P_k     = vrfInputPoint(tableId, r, k, packHoldMask(hold before roll k), sk_s)   hash-to-curve
+B_k     = rho_k * P_k          the player's query, rho_k = vrfBlindingFor(sk_s, tableId, r, k, hold)
+S_k     = x * B_k              the operator's answer, DLEQ-proved against vrfPublicKey = x * G
+Gamma_k = x * P_k              unblinded by the player (it proves rho_k * Gamma_k == S_k)
+roll k  = deriveDice(H("dust-dice:v1:roll", tableId, vrfRollDigest(Gamma_k), mixed, r, k))
+                                                                                  k = 0, 1, 2
 ```
+
+The roll hash and the rejection ladder are the seed design's, unchanged: `vrfRollDigest(Gamma_k)`
+sits where the operator's seed used to. The operator cannot choose a roll (one query admits one
+valid answer) and never sees one before the player (it sees only `B_k`); the player cannot steer
+one (`sk_s` and `rho_k` are both fixed). Construction: `contract/src/vrf-core.compact`; review:
+`docs/review/vrf-review.md`. On a **fast** table the player's moves reach the operator before the
+chain, so there the operator does see each roll before the turn lands (`docs/fast-turn-dispute.md`).
 
 Roll 1 is `roll 0` in full. Rolls 2 and 3 **merge left to right**: the positions the mask does
 not keep consume the fresh roll's dice **in order**. If the player holds positions 0 and 3, the
@@ -455,7 +472,7 @@ two dice they get back are `fresh[0]` and `fresh[1]` — _not_ `fresh[1]` and `f
 `mergeStreamTs`, and a verifier that merged positionally would diverge on every non-prefix hold.
 
 **Every seat's dice stream is distinct because of `sk_s` and nothing else.** The roll context has
-no seat field; the separation is entirely in `mixed`. The start seats a `C_s` once and refunds
+no seat field; the separation is in `mixed` and in `P_k`, both of which `sk_s` determines. The start seats a `C_s` once and refunds
 any later slot holding it, which is what makes that sound.
 
 ---
@@ -499,7 +516,7 @@ a time ahead of the chain is rejected outright, and passing one more than 120 s 
 | field                              | meaning                                                                                    |
 | ---------------------------------- | ------------------------------------------------------------------------------------------ |
 | `roundDeadline`                    | while `filling`: the fill deadline. While `playing`: when the open round must be finished. |
-| `roundDeadline + tableTimeoutSecs` | the operator's grace, and the settle seed-waiver point                                     |
+| `roundDeadline + tableTimeoutSecs` | the operator's grace, and the point past which `settle` waives the VRF-secret check        |
 
 `turnTimeoutSecs` covers a **whole round** — up to four player transactions and three operator
 ones per seat, plus the operator's round trips. Size it accordingly and show the player the round
@@ -565,9 +582,11 @@ verifier (`verifier/src/verify.ts`) and the mirrors `forfeitsTs` / `payeeTs` /
 
 ## 7. Verifiability
 
-`settle` publishes `revealedSeed`. **`revealedSeed == 0` on a settled table is a meaningful
-state, not "not settled yet"**: it means the game was force-settled past the deadline without a
-valid seed, and the rolls cannot be re-derived. A verifier must report such a game as
+`settle` publishes `revealedVrfSecret` (`x`, with `x * G == vrfPublicKey`), and each seat's
+final score reveals that seat's `sk_s` (`seatSecretRevealed`), so anyone can recompute every
+`P_k`, every `Gamma_k = x * P_k` and every roll. **`revealedVrfSecret == 0` on a settled table is
+a meaningful state, not "not settled yet"**: it means the game was force-settled past the
+deadline without the key, and the rolls cannot be re-derived. A verifier must report such a game as
 _unverified_ rather than as _verification failed_.
 
 `finalDigest` is a closing certificate written by both `settle` and `abortTable`:
@@ -586,29 +605,29 @@ Read with a one-shot `queryContractState`, never `contractStateObservable`, for 
 
 ### Sealed configuration
 
-`tableId`, `tier`, `seatLimit`, `rakeAddress`, `seedCommitment`, `turnTimeoutSecs`,
+`tableId`, `tier`, `seatLimit`, `rakeAddress`, `vrfPublicKey`, `turnTimeoutSecs`,
 `tableTimeoutSecs`, `fastMode`, `startAfterSecs` (0 = no early start), `inviteHash` (zero =
 public; otherwise `inviteCommitment(code)` and `join` needs the code), `house` (zero = an
 ordinary table; otherwise a practice table, §6).
 
 ### Table state
 
-| field             | type         | notes                                                                                                                           |
-| ----------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
-| `phase`           | enum         | 0 filling, 1 playing, 2 settled, 3 aborted, 4 abandoned. **Comes back as a `number`, not a `bigint`** — it is a Compact `enum`. |
-| `seatCount`       | `bigint`     | seats, dense from 0, set by the start; **0 while filling** (the held slots are the count); frozen once playing                  |
-| `activeSeats`     | `bigint`     | seats not eliminated; 0 while filling; 0 while playing means abandoned                                                          |
-| `seatIdentity`    | map 0..5     | while filling, the SLOTS (a zero address is free); from the start, seat `s`'s payout address and key commitment                 |
-| `slotJoinedAt`    | map 0..5     | declared join time per slot while filling; the start's seating order                                                            |
-| `started`         | `boolean`    | true once the game began (full house or early start)                                                                            |
-| `fillOpenedAt`    | `bigint`     | declared time of the last join; early start at `+ startAfterSecs`                                                               |
-| `openRound`       | `bigint`     | 0..12 while playing; 13 means the game is over                                                                                  |
-| `roundDigest`     | `Uint8Array` | frozen for the round                                                                                                            |
-| `roundDeadline`   | `bigint`     | see §5                                                                                                                          |
-| `pot`             | `bigint`     |                                                                                                                                 |
-| `revealedSeed`    | `Uint8Array` | zeros until an honest settle                                                                                                    |
-| `winnerSeatIndex` | `bigint`     | meaningless before settle                                                                                                       |
-| `finalDigest`     | `Uint8Array` | zeros until settle or abortTable                                                                                                |
+| field               | type         | notes                                                                                                                           |
+| ------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| `phase`             | enum         | 0 filling, 1 playing, 2 settled, 3 aborted, 4 abandoned. **Comes back as a `number`, not a `bigint`** — it is a Compact `enum`. |
+| `seatCount`         | `bigint`     | seats, dense from 0, set by the start; **0 while filling** (the held slots are the count); frozen once playing                  |
+| `activeSeats`       | `bigint`     | seats not eliminated; 0 while filling; 0 while playing means abandoned                                                          |
+| `seatIdentity`      | map 0..5     | while filling, the SLOTS (a zero address is free); from the start, seat `s`'s payout address and key commitment                 |
+| `slotJoinedAt`      | map 0..5     | declared join time per slot while filling; the start's seating order                                                            |
+| `started`           | `boolean`    | true once the game began (full house or early start)                                                                            |
+| `fillOpenedAt`      | `bigint`     | declared time of the last join; early start at `+ startAfterSecs`                                                               |
+| `openRound`         | `bigint`     | 0..12 while playing; 13 means the game is over                                                                                  |
+| `roundDigest`       | `Uint8Array` | frozen for the round                                                                                                            |
+| `roundDeadline`     | `bigint`     | see §5                                                                                                                          |
+| `pot`               | `bigint`     |                                                                                                                                 |
+| `revealedVrfSecret` | `bigint`     | 0 until an honest settle (the VRF secret `x`)                                                                                   |
+| `winnerSeatIndex`   | `bigint`     | meaningless before settle                                                                                                       |
+| `finalDigest`       | `Uint8Array` | zeros until settle or abortTable                                                                                                |
 
 ### Per-seat maps, keyed `0..5` (all six pre-inserted, so no lookup ever aborts)
 
@@ -706,21 +725,22 @@ operator that wants the full width of simultaneous rounds needs a pool of wallet
 
 1. **One fresh `sk_s` per table**, from a CSRNG. Reusing one across tables makes the two seats
    linkable, and the start seats a `C_s` at most once at this table (a second slot is refunded).
-2. **Fresh `seed` and fresh `tableId` per table**, both from a CSRNG. `tableId` is a domain
-   separator on every roll hash, so a reused id replays another table's dice. The contract cannot
-   generate it — `kernel.self()` is zeros in a constructor.
-3. **Persist the seed to disk at commit time, before the table opens.** Its loss is survivable
-   (a force-settle still pays the winner) but the game becomes unreplayable.
+2. **Fresh VRF secret and fresh `tableId` per table**, both from a CSRNG. `tableId` is a domain
+   separator on every roll hash and VRF input, so a reused id replays another table's dice. The
+   contract cannot generate it — `kernel.self()` is zeros in a constructor.
+3. **Persist the VRF secret's 32 bytes to disk before the table is deployed.** Without them
+   nobody can answer the table's roll queries; their loss after the game is survivable (a
+   force-settle still pays the winner) but the game becomes unreplayable.
 4. **Retry by re-reading state, not by classifying errors.** A conflict loser sees only
    `SubmissionError: Transaction submission error`; only the node's log says `ReadMismatch`, and
    it is indistinguishable from the transient `InvalidDustSpendProof`
    ([bugs-found.md #6](bugs-found.md)). Confirm from the ledger that the move did not land, then
    resubmit.
-5. **Do not seat the operator at a table it operates.** With interactive holds a seed-knowing
-   player can compute all 32 hold outcomes before choosing — see the residual note in
+5. **Do not seat the operator at a table it operates.** With interactive holds a player who knows
+   the VRF secret can compute all 32 hold outcomes before choosing — see the residual note in
    `table.compact`'s header. This is stronger than the old policy preview and the site's threat
    model should say so. (A practice table's bot is seated by design; there the result moves no
-   money, so a seed-knowing house gains nothing by it.)
+   money, so a house that knows the key gains nothing by it.)
 
 ---
 
@@ -751,9 +771,9 @@ directions**:
   The previous design's `claimTimeout` sat at k=11 and was refused 1,610 times in live play.
 - `k ≥ 13` — clears the admission floor, but costs 2,119 bytes of deploy budget per circuit.
 
-This contract keeps every circuit at k ≥ 13 so nothing is ever refused at admission, and pays
-for it with a hard cap of nine circuits. That is why `playerMove` merges three player moves and
-`resolveReroll` merges two rolls.
+Seven of the nine circuits sit at k ≥ 13; `resolveRoll` is k=12 and `seatClock` k=11
+(`npm run k -w cli` in the app repo prints them all). The cap of nine is what makes `playerMove`
+merge three player moves (open, hold, score) and `resolveRoll` answer all three rolls.
 
 **For a client author this means one thing:** if you need new on-chain behaviour, it has to go
 behind an existing circuit's kind discriminator, not into a new circuit. `npm run deploy-probe

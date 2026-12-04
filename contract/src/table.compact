@@ -18,15 +18,17 @@
 // witness-checked modal-face machinery they needed -- a hold is now five explicit bits the
 // player sends after seeing the dice.
 //
-// NINE exported circuits -- join, playerMove, resolveRoll1, resolveReroll, closeRound,
-// eliminate, settle, redeem, abortTable -- against a deploy ceiling MEASURED AT NINE on this
-// node. See section 8: the old "11-12" figure was inherited, never tested, and is wrong.
+// NINE exported circuits -- join, playerMove, resolveRoll, seatClock, closeRound, eliminate,
+// settle, redeem, abortTable -- against a deploy ceiling MEASURED AT NINE on this node. See
+// section 8: the old "11-12" figure was inherited, never tested, and is wrong.
 //
 // Two merges got the count there and both are load-bearing rather than tidiness. The
 // interactive turn wants three player entry points where the old one wanted one (open a turn,
-// hold, score); they are merged into a single `playerMove` with a kind discriminator. And rolls
-// 2 and 3 are the same computation under different stored masks, so they are merged into
-// `resolveReroll`, dispatched on the seat's own stage.
+// hold, score); they are merged into a single `playerMove` with a kind discriminator. And the
+// operator's three answers are one circuit, `resolveRoll`: since the blind VRF it answers a
+// blinded query with a DLEQ proof and derives no dice at all (the player's next move unblinds
+// the answer and derives them), so rolls 1, 2 and 3 are the same computation. That freed the
+// ninth slot that `seatClock` now holds.
 //
 // Building blocks are `include`d verbatim and NOT reimplemented:
 //   dice-core.compact     byte-threshold ladder, roll derivation      (measured)
@@ -130,6 +132,10 @@
 // 4. THE OPERATOR'S MOVE IS STILL THREE TRANSACTIONS, AND STILL AT THE CEILING
 // -------------------------------------------------------------------------------------------
 //
+// SUPERSEDED BY THE BLIND VRF: the operator now answers with one circuit, `resolveRoll` (k=12,
+// a DLEQ check and no roll hash), and the dice are derived in `playerMove`, which unblinds the
+// answer (k=14). What follows is the seed design's record, kept for the measurements.
+//
 // Three transactions, now from TWO circuits: `resolveRoll1` once and `resolveReroll` twice.
 // Both sit at k=15 with zero headroom: the domain is set by the roll hash and its rejection
 // ladder, not by the transcript. Measured before this file was rewritten -- the interactive
@@ -176,10 +182,11 @@
 // k=11 and `abortTable` at k=12) had small keys -- and `claimTimeout` at k=11 is exactly the
 // circuit that then failed admission 1,610 times. There is no setting of k that is free.
 //
-// This contract resolves it by keeping every circuit at k >= 13 -- so nothing is ever refused at
-// admission -- and paying for that with a hard cap of NINE exported circuits. That is why
-// `playerMove` and `resolveReroll` are merged, and it is why adding a tenth circuit is not a
-// judgement call: it does not deploy.
+// The seed design resolved it by keeping every circuit at k >= 13 and paying for that with a
+// hard cap of NINE exported circuits. Today seven of the nine are k >= 13; `resolveRoll` is k=12
+// and `seatClock` k=11 (`npm run k -w cli` in the app repo). The cap is why `playerMove` merges
+// three moves and `resolveRoll` answers all three rolls, and it is why adding a tenth circuit is
+// not a judgement call: it does not deploy.
 //
 // -------------------------------------------------------------------------------------------
 // 5. TIME IS DECLARED AND SANDWICHED, IN THE TWO CIRCUITS THAT STILL NEED IT
@@ -235,9 +242,9 @@
 //
 // A `Vector` index must be a compile-time constant, so every runtime seat access would be a
 // 6-way disjunction to read and a 6-way rebuild to write. A ledger `Map` takes a runtime key.
-// The split across five maps is chosen so that the three circuits with NO headroom
-// (`resolveRoll1/2/3`) touch exactly one map, and so that `closeRound` -- which must read all
-// six seats -- reads only one of the others:
+// The split across the maps is chosen so that the operator's answer (`resolveRoll`, once the
+// three k=15 resolves) touches only its own cell, and so that `closeRound` -- which must read
+// all six seats -- reads only one of the others:
 //
 //   seatIdentity    a join's slot, then the start   read by playerMove, settle, redeem
 //   seatCard        written by playerMove(score)    read by playerMove, redeem
@@ -1664,9 +1671,10 @@ pure circuit startDigest(prev: Bytes<32>, n: Uint<8>, ids: Vector<6, SeatIdentit
 /**
  * Open an empty table.
  *
- * Called by the operator, which has already generated `seed`, persisted it to disk keyed by
- * the table address, and computed `seedCommitmentOf(id, seed)` -- the commitment is made BEFORE
- * any player exists, which is what makes the commit-reveal sound.
+ * Called by the operator (or a private table's creator, with the operator's arguments), after the
+ * operator has generated the table's 32 secret bytes, persisted them, and derived the VRF key
+ * pair from them (`vrfSecretFromSeed`). `vrfPk` is sealed here, BEFORE any player exists, so every
+ * answer the operator ever gives is pinned to one key it chose blind.
  *
  * `roundDeadline` stays 0, so an EMPTY table is never abortable: `abortTable`'s filling case
  * requires `seatCount > 0`, and the first `join` is what starts the fill clock. Aborting a
@@ -2333,8 +2341,9 @@ export circuit seatClock(seat: Uint<8>, now: Uint<64>, mark: Boolean): [] {
  * there is no discretion to abuse -- the operator will normally call it because it is watching
  * anyway, but a player whose operator has gone quiet can advance the table itself.
  *
- * A SEPARATE CIRCUIT AND NOT PART OF A RESOLVE for a hard reason: `resolveRoll1/2/3` are at k=15
- * with zero headroom and the proof server has no SRS above 15. Folding a six-seat read and a
+ * A SEPARATE CIRCUIT AND NOT PART OF A RESOLVE. It was forced when the three seed-design
+ * resolves sat at k=15 with zero headroom; today `resolveRoll` is a k=12 DLEQ check and keeping
+ * the round's six-seat read out of it is what keeps the answer conflict-free. Folding a six-seat read and a
  * `persistentHash` over 36 bytes of results into the roll path would make the contract
  * unprovable rather than slow. With interactive holds there is no resolve it could sensibly be
  * folded into anyway, since a turn may end after any of the three.
@@ -2464,10 +2473,10 @@ pure circuit roundResultOf(p: SeatProgress): RoundResult {
  * stage parity (you may leave while a resolve is in flight; returning the turn to idle below
  * makes the in-flight resolve unlandable, which is correct -- the dice were for a game you have
  * left), and the played-this-round check (you may leave right after scoring, without waiting
- * for the next round to open). The PENALTY IS IDENTICAL -- `tier * (openRound + 1) / 13` -- so
- * resigning is never cheaper than being timed out at the same point, only faster for everyone:
- * with the walkover in `settle`, a two-player resignation pays the survivor and unlocks the
- * resigner's redeem about a minute later, instead of after a full round clock.
+ * for the next round to open). The penalty is ONE ROUND LESS than a timeout's -- `tier *
+ * openRound / 13` against `tier * (openRound + 1) / 13` (THE INCENTIVE, below) -- and leaving is
+ * faster for everyone: with the walkover in `settle`, a two-player resignation pays the survivor
+ * and unlocks the resigner's redeem about a minute later, instead of after a full round clock.
  *
  * THE INCENTIVE: a resignation is charged one round less than a timeout at the same point --
  * `tier * openRound / 13` instead of `tier * (openRound + 1) / 13`. Leaving loudly is always
@@ -2631,13 +2640,13 @@ export circuit eliminate(seat: Uint<8>, q: Uint<64>, rem: Uint<64>, voluntary: B
 // ===========================================================================================
 
 /**
- * Pay the winner and the rake out of the pot, and reveal the seed.
+ * Pay the winner and the rake out of the pot, and reveal the VRF secret.
  *
- * Permissionless: every input is on-chain except the seed, and the seed is checked against the
- * commitment, so the outcome is fully determined by public state. `seed` is a PUBLIC argument
- * here, unlike in the resolves -- the whole point of settlement is that anyone can then
- * re-derive every roll of the game from the public log with the TypeScript mirror and no chain
- * access.
+ * Permissionless: every input is on-chain except the VRF secret `x`, and `x` is checked against
+ * the sealed `vrfPublicKey` (`x * G`), so the outcome is fully determined by public state. `x` is
+ * a PUBLIC argument here -- the whole point of settlement is that anyone can then re-derive every
+ * roll of the game from the public log (each seat's revealed secret gives its input points, `x`
+ * gives every `Gamma`) with the TypeScript mirror and no chain access.
  *
  * ELIMINATED SEATS CANNOT WIN. Under the cursor model a forfeited seat still competed with
  * whatever it had scored. Under simultaneous rounds elimination is permanent and economic -- the
@@ -2650,21 +2659,21 @@ export circuit eliminate(seat: Uint<8>, q: Uint<64>, rem: Uint<64>, voluntary: B
  * which has exactly one solution, so the caller cannot inflate the rake.
  *
  * ---------------------------------------------------------------------------------------------
- * THE SEED CHECK IS WAIVED ONCE THE TABLE DEADLINE HAS PASSED, and this is the one place in the
- * contract where a check is deliberately dropped.
+ * THE VRF-SECRET CHECK IS WAIVED ONCE THE TABLE DEADLINE HAS PASSED, and this is the one place in
+ * the contract where a check is deliberately dropped.
  *
  * THE TRAP it closes. A game that runs to completion lands in (`playing`, `openRound == 13`).
  * `playerMove`, `closeRound` and `eliminate` all refuse it, and `abortTable` refuses it too (no
  * seat has a roll in flight). `settle` is the only exit, and if `settle` needed the operator's
- * seed then an operator that vanished -- or simply lost its seed file -- would lock every stake
- * permanently. That breaks the design's core invariant, that every reachable state has a
+ * VRF secret then an operator that vanished -- or simply lost its secret file -- would lock every
+ * stake permanently. That breaks the design's core invariant, that every reachable state has a
  * permissionless exit.
  *
- * WHY WAIVING IS SOUND. Nothing about the payout depends on the seed. The winner is a function
+ * WHY WAIVING IS SOUND. Nothing about the payout depends on the VRF secret. The winner is a function
  * of public ledger state built up by circuits that each already proved their dice against the
- * commitment as they ran. The rake split is pinned by the Euclidean identity. The payout
- * addresses were recorded at `join`. The seed reveal was never load-bearing for SOUNDNESS -- it
- * is load-bearing for VERIFIABILITY.
+ * sealed key as they ran (the DLEQ in `resolveRoll`, the unblinding in `playerMove`). The rake
+ * split is pinned by the Euclidean identity. The payout addresses were recorded at `join`. The
+ * key reveal was never load-bearing for SOUNDNESS -- it is load-bearing for VERIFIABILITY.
  *
  * WHAT IS LOST. A force-settled game is unverifiable after the fact: `revealedVrfSecret` stays zero,
  * so nobody -- including the players -- can re-derive the rolls, and the verifier must report

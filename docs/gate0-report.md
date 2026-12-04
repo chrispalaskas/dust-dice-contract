@@ -4,7 +4,7 @@ Answers to the two blocking questions for the staked-NIGHT Dust Dice design, fro
 probes on the local devnet. Every number below was produced by a transaction that landed in a
 block; nothing here rests on compilation alone.
 
-Probe code and re-run instructions: [`../probes/gate0/`](../probes/gate0/README.md).
+Probe code and re-run instructions: `probes/gate0/README.md` in the private app repo.
 
 ## Environment
 
@@ -277,7 +277,7 @@ Proving is only 7% of the budget. At the devnet's ~6 s block time, ~18 s is roug
 blocks — submission, inclusion, and the indexer catching up. **Optimising circuits will not
 move this number**; only reducing the number of transactions will.
 
-### Yahtzee turn-shape arithmetic
+### Dust Dice turn-shape arithmetic
 
 Serial wall time = transaction count × 20.92 s. Serial is the right model for a single table:
 every call mutates the same contract state, so calls cannot be pipelined without state-conflict

@@ -10,7 +10,7 @@ Every number below came from a transaction that was submitted to a running chain
 rests on reasoning about the protocol, and every landed write was confirmed by reading the
 contract's ledger back with a one-shot query rather than by trusting the submitting client.
 
-Probe code and re-run instructions: [`../probes/concurrency/`](../probes/concurrency/README.md).
+Probe code and re-run instructions: `probes/concurrency/README.md` in the private app repo.
 Raw evidence: `probes/concurrency/.run/` (`attempts.jsonl`, `outcomes.json`,
 `nodelog-yzconc-full.log`).
 

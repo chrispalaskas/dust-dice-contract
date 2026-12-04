@@ -952,6 +952,30 @@ range contains a transaction.
 A run of empty blocks spanning several minutes on a chain that is being written to means the
 chain is wedged, not that the transaction is malformed.
 
+**Eighth data point (2026-09-19 21:08 EDT, ledger-9 port branch — the dormancy diagnosis
+confirmed, with no reboot in it).** A chain created at 18:00 played a full 13-round game and had
+the operator open eight tables across four tiers, the last write at 19:28. Every wallet had been
+funded and registered by the recipe (`provisionLane` registers as soon as the coin is visible),
+the host did not reboot, and the node container was never restarted. The chain then sat IDLE for
+1 h 40 m. The next fee-paying transaction, a lobby deploy at 21:08, hit 170, and so did every
+retry, a fresh process, the operator's own lane wallets and the genesis wallet — while blocks
+kept being produced. Reverting the proof server to its previous configuration reproduced it
+exactly, which rules the client side out.
+
+This is the cleanest confirmation yet of the `root_history` diagnosis above and needs neither a
+reboot nor a recent registration to explain it: `root_history` is pruned to an hour, the chain
+was dormant for longer than that, and the wallet's declared `ctime` therefore resolved to a root
+the node no longer holds. The seventh data point said "a restart followed by a long dormancy";
+this one removes the restart — **dormancy alone is sufficient.** A corroborating detail from the
+operator's own sync line at the time: `dust 237/0` — the dust wallet reports 237 events applied
+against a highest of 0, so the readiness gate (`isStrictlyComplete()`) passes vacuously and the
+wallet transacts from a view it has no way to know is stale.
+
+Practical consequence, and why `service/tools/devnet-reset.sh` exists: a devnet left idle for
+more than an hour should be treated as dead and reset from genesis before a session, not
+probed. `docker compose down` without `-v` is what that script uses — chain state is in the
+container filesystem, while the only named volume holds the proving parameters and must survive.
+
 **Intended upstream action.** Issue against `midnightntwrk/midnight-node` / `midnight-ledger`
 with the block range and the log excerpt: (a) `InvalidDustSpendProof` needs to distinguish "this
 proof is wrong" from "the node's dust state cannot be reconciled with any client's", because as
@@ -959,6 +983,61 @@ it stands one error code covers a retryable race, a configuration mismatch and a
 chain state; (b) a node whose dust state has diverged such that no wallet can pay a fee should
 say so once at the node level rather than only per-rejected-transaction. Supersedes nothing —
 §6's transient is real and separate.
+
+**Addendum 2026-09-21, three more data points, none needing dormancy.** On a fresh chain the
+genesis wallet hit error 170 (a) 20 minutes after reset, right after a CLI run was killed with a
+transaction in flight — fresh processes failed too; (b) 63 minutes after reset on a BUSY chain
+(the demo had just settled at minute 60; the next process's first spend failed); (c) 12 minutes
+after reset, right after the node had REJECTED one of that wallet's transactions as malformed
+(#35). A rejected or lost transaction from the wallet looks like the common trigger of (a) and
+(c); (b) has none we can see. Budget every genesis-wallet job into the first hour after a reset,
+and expect a reset after any refused transaction.
+
+**Addendum, later that evening — dormancy and concurrency are both out; "fresh sync" is in.** Two
+more runs with the operator daemon on its OWN seed (so genesis was held by exactly one process):
+(d) the 13-round demo's genesis persona made ~130 spends over 55 minutes on a chain that reached
+68 minutes of age with **zero** refusals; (e) the fast e2e that started right after it, a fresh
+process opening genesis, was refused with 170 on its very first spend two minutes later. Earlier
+in the day the pattern is the same each time: the wallet that fails is one that has just SYNCED
+its view from the indexer after other spends from that seed exist — a fresh demo persona after a
+killed one (a), a fresh e2e after a 50-minute demo (b), the daemon's persona after a rejected
+transaction (c), and a browser wallet that had just registered (the 20:00 wedge) — while the
+long-lived wallet that made those spends keeps working. The node's own message says "just as
+likely a disagreement on dust state on the declared time". Working hypothesis: the indexer's DUST
+state, as a freshly syncing wallet reconstructs it, diverges from the node's once the seed has
+spent (DUST nullifiers/commitments or generation time); a wallet that tracked its own spends is
+not affected. Not proven, and refined the next morning.
+
+**Data point (f), 2026-09-22 09:09.** The same chain, dormant since 02:24 — 6.7 hours, well past
+the dormancy threshold the original report proposed — accepted a genesis transfer from a FRESH
+process on the first attempt. That kills two theories at once: dormancy alone does not wedge a
+chain, and a fresh sync on a seed with history is not by itself refused (genesis had ~130 demo
+spends behind it).
+
+What survives is a **recency** rule. Ordering every observation by how long the seed had been
+quiet before the failing wallet synced: 20 min after a killed in-flight transaction (a), 2 min
+after a 50-minute demo (b), seconds after a rejected transaction (c), minutes after registration
+(the 20:00 browser wedge) — all refused; while the long-lived wallet that MADE those spends kept
+working (d), and a fresh sync 6.7 hours after the last spend (f) worked. So the indexer's DUST
+view for a seed appears to diverge from the node's for some window after that seed spends, and to
+converge once it goes quiet; a wallet that syncs inside the window computes a DUST state the node
+rejects, and one that tracked its own spends never does.
+
+**Data points (g) and (h), same morning.** (g) A fresh process synced genesis ~10 minutes after
+its previous spend and funded two addresses without complaint. (h) A demo started **20 seconds**
+after a fast e2e released genesis was refused on its first spend — the tightest failure recorded,
+and one this repo's own validation script walked into hours after the rule was written down. The
+bad window therefore opens within seconds and has closed by ten minutes. Not worth pinning down further, because
+the shape that never fails is available for free — `npm run fund` now takes several addresses and
+sends them all from ONE open genesis wallet, so a session's wallets are funded without a second
+sync at all.
+
+Operationally: keep wallets long-lived (the daemon's own seed, since 2026-09-21 evening); let a
+seed settle before opening a FRESH wallet on it — in particular, do not run two `npm run fund`
+invocations back to back, since each one opens a new genesis sync, which is exactly pattern (b);
+leave **ten minutes** between any two jobs that open genesis, the demo and the fast e2e in
+particular, because twenty seconds is not enough (h); and a browser wallet that has just
+registered may hit the same window.
 
 ## 16. node 2.0.0-rc.4: a contract's deploy ceiling is ~19-21 KB of verifier key, and the error names nothing — **worked-around**
 
@@ -1240,7 +1319,13 @@ SDK line has the same default** — a browser wallet that has paid many fees wil
 
 **Observed 2026-09-07.** The first published tarball carried `dist/managed/{table,lobby}/{contract,keys,zkir}` but not `compiler/`, the directory where compactc 0.34 writes `contract-manifest.json`. midnight-js's `NodeZkConfigProvider` (and the fetch provider in `require` mode) verifies every key and ZKIR it reads against that manifest and, finding none, fails with `ZKConfigurationReadError: Failed to read verifier key for Table#join` — a message that points at the key, which was present, rather than at the manifest, which was not. The operator daemon could read the package's keys for its build fingerprint (a plain hash) yet could not prove a single circuit.
 
-**Fix.** The build copies `compiler/` for the two deployables and `prepublishOnly` refuses a dist without the manifests. 0.4.1 ships them. A source checkout never hit this because `src/managed` always had the directory.
+**Fix.** The contract's build copies `compiler/` for the two deployables and `prepublishOnly` refuses a dist without the manifests. 0.4.1 ships them; until it is published the installed 0.4.0 is patched in place from the identical local compile. A source checkout never hit this because `src/managed` always had the directory.
+
+## 33. Operational: npm nested a second `@dust-dice/contract` (0.4.0, no manifest) under the verifier package, and the CLI's artifact paths resolved that one — every proof through the daemon failed — **fixed**
+
+**Observed 2026-09-07 17:27.** After the switch to published packages, `eliminate`, `lobby.tableFilled` and every other proof driven through the CLI's action module failed with `ZkArtifactIntegrityError: no ZK artifact manifest (compiler/contract-manifest.json) was found`. The root `@dust-dice/contract` was 0.4.1 with the manifest; the daemon's own fingerprint read it and was correct. But `@dust-dice/verifier` 0.4.1 pinned `@dust-dice/contract` at exactly 0.4.0, so npm installed a second copy under `node_modules/@dust-dice/verifier/node_modules/`, and the verifier's `config.ts`, which the CLI re-exported its `MANAGED_TABLE` from, resolved `@dust-dice/contract/package.json` from its own location — the nested, manifest-less 0.4.0.
+
+**Fix.** (1) `cli/src/config.ts` resolves the artifact directories from its own location, never through another package. (2) The root `overrides` force the verifier's `@dust-dice/contract` and `@dust-dice/api` to the root's versions. (3) Verifier 0.4.2 declares both as peer dependencies so a consumer's single copy is the only one. **Lesson:** a package that resolves another package's files by `require.resolve` is only correct if there is exactly one copy; exact-pinned regular dependencies between our own packages guarantee the opposite the moment versions diverge.
 
 ## 34. The verifier could not check any real multiplayer game: per-block replay, a dead switch arm, and calls that landed without effect — **fixed**
 
@@ -1288,3 +1373,303 @@ log with unseparable calls (amber `unverifiable`, never red).
 43 calls in 17 transactions of which 6 are merged turns): CLI `VERIFIED: 150 checks passed, 0
 failed`, exit 0; the browser panel `VERIFIED: 126 checks passed, 0 failed`. Before the change the
 same table reported 2 passed / 1 failed.
+
+## 35. node 2.0.0-rc.4 / ledger 9: a merged transaction is `Malformed(SequencingCheck(CausalityConstraintViolation))` whenever a guaranteed-only call follows a fallible-only one — every fast turn — **worked-around (oracle-map contract)**
+
+**Reported 2026-09-21**, by `cli/src/fast/e2e.ts` on the VRF build against the local ledger-9
+devnet: the merged seven-call settlement of a fast turn is refused at submission with
+`1010: Invalid Transaction: Custom error: 223`. The client learns nothing else; the node log says:
+
+```
+Transaction malformed: causality violation: Calls must be arranged to ensure causality
+constraints are met, but found call at segment_id: 1 (address: …, position: 0) with fallible
+transcript and call at segment_id: 2 (address: …, position: 0) with guaranteed transcript
+🚫 Rejected transaction … from mempool: Transaction Error: Malformed(SequencingCheck(CausalityConstraintViolation))
+```
+
+**The rule.** Guaranteed transcripts of every call run in the guaranteed phase, before any
+fallible transcript runs, so a guaranteed transcript that comes AFTER a fallible one in
+(segment, position) order could observe state the earlier call has not yet written. Ledger 9
+rejects the shape outright, whether or not a dependency exists — across segments AND within one
+intent (an intent holding seven calls at positions 0..6 fails identically). Ledger 8 never
+checked; the composition probes and the whole fast-turn design (#17, #18, docs/fast-turn-plan.md)
+were proven on it.
+
+**Which class a call gets is not the contract's decision.** The ledger's `partitionTranscripts`
+("optimally allocated, and heuristically covered for gas fees") classifies each WHOLE call by a
+gas budget it does not publish. Measured with `Transaction.wellFormed` offline, all strictness
+waived (`cli/src/fast/causality-probe.ts`):
+
+| call                          | read-time gas | compute gas | phase           |
+| ----------------------------- | ------------- | ----------- | --------------- |
+| `resolveRoll1`                | 3.06e9        | 5.70e9      | guaranteed only |
+| `resolveReroll`               | 2.24e9        | 4.83e9      | guaranteed only |
+| `playerMove` hold, no padding | ≈5.3e9        | ≈8.2e9      | guaranteed only |
+| `playerMove` hold, padded     | 5.71e9        | 8.54e9      | fallible only   |
+| `playerMove` open             | 6.12e9        | 8.98e9      | fallible only   |
+| `playerMove` score            | 6.73e9        | 9.89e9      | fallible only   |
+
+So the budget sits between a padded hold and an unpadded open — a few percent apart — and a
+turn is F,G,F,G,F,G,F however it is cut. `kernel.checkpoint()` does not help: placed first,
+last or nowhere, with or without the 4 KB padding (five compiled variants), a call that fits the
+budget is put entirely in the guaranteed phase and the checkpoint is ignored; one that does not
+fit is split at the checkpoint or dropped whole into the fallible phase. There is no shape of
+this contract under which seven causally chained calls of two sizes are all one class.
+
+**Consequences.** No fast turn can settle on ledger 9 — on the plain ledger-9 port as much as on
+the VRF build; it simply had not been exercised there. On-chain tables (one call per
+transaction) are unaffected: the 13-round demo settled and verified (1040 checks) the same day.
+The daemon's `channel.score` merges exactly as the e2e does, so browser fast tables fail at the
+score with the same 223.
+
+**What was tried and did not work.** Checkpoint first in every circuit; no checkpoint at all;
+checkpoint without padding; padding without checkpoint; all seven parts pinned to one segment
+(`merge` throws `key (segment_id) collision`); one intent holding all seven calls; the open
+alone in segment 1 with the other six in segment 2.
+
+**Candidate fixes, both substantial, undecided.**
+(a) Make the operator's answers context-free so they can go FIRST: `resolveRoll1`/`resolveReroll`
+take the blinded query `B` as an argument, verify the DLEQ against the sealed key, write
+`answers[(seat, rollIndex)] = {round, B, S}` and stop touching the stage machine; `playerMove`
+reads its own answer cell at the reveal. All three resolves (guaranteed) then precede the four
+moves (fallible) in the merged transaction, and the on-chain flow keeps its public record of when
+the operator answered. Touches contract, tests, verifier, gateway, panels, daemon and CLI.
+(b) Verify the DLEQ inside `playerMove` for fast tables, so a fast turn is four player calls of
+one class and the operator only balances; costs k=17 (about twice the proving time the user
+already dislikes) and puts fast-table answer delivery entirely off-chain.
+
+**Reproduce without spending a chain reset** (every refused transaction has wedged the genesis
+wallet, #15): `node src/fast/causality-probe.ts <fast table address> <operator seed>` in `cli/`,
+with the ledger-9 `MIDNIGHT_*` environment.
+
+**Fix, 2026-09-21 — candidate (a), the oracle map.** `resolveRoll(seat, rollIndex, round,
+blinded, response, dleq…)` replaces both resolves: it verifies the DLEQ against the sealed key and
+writes `vrfAnswer[seat*3 + rollIndex] = {round, blinded, response}`, reading only `phase`,
+`seatCount` and `vrfPublicKey` — nothing a player move writes. `seatTurn.stage` is player-written
+only (0 idle, 1..3 "asked roll k"); the move that spends an answer asserts the cell carries its
+round and its committed query, then unblinds. Clients read an _effective_ stage (ledger stage
+folded with the answer cell) so the 0..6 numbering survives everywhere. A merged fast turn puts
+the three resolves in segments 1..3 and the four moves in 4..7; the ledger runs the guaranteed
+resolves first and each move reads only the cell its own resolve wrote, so every transcript is
+valid in execution order. `causality-probe.ts` arrangement E reads WELL-FORMED, and the fast e2e
+settled both seats' seven-call turns on the devnet (`00fd9202…`, `00fe648f…`). Eight exported
+circuits now, one under the deploy ceiling (#16).
+
+## 36. ledger 9: a merged fast settlement is rejected `Transcript(Execution(OutOfGas))`, and the half it fails in is the one whose budget cannot be topped up — **worked-around (resolve ballast)**
+
+**Reported 2026-09-22**, by a player with two browsers on one fast table. Seat 0's settlement
+landed; seat 1's identical seven-call settlement was rejected three times, and the seat was
+eliminated at the round deadline, losing the game to a walkover. The client says only
+`Transaction submission error`; the node names it:
+
+```
+🚫 Rejected transaction … from mempool: guaranteed execution would fail: Transcript(Execution(OutOfGas))
+```
+
+**The cause is inherited #21**: `partitionTranscripts` sizes each call's `Transcript.gas` as if
+that call ran alone, with no term for how many calls share the transaction. The shortfall is
+intermittent and worsens with call count (measured upstream on this exact version matrix: ~15%
+of transactions at 2 calls, 60% at 3). A fast turn carries seven.
+
+**What made it ours.** `cli/src/gas-probe.ts` (written for this) prints each call's declared
+budget and the phase the ledger put it in:
+
+| call                            | declared gas | phase          |
+| ------------------------------- | ------------ | -------------- |
+| `resolveRoll` ×3                | 7.33e9 each  | **guaranteed** |
+| `playerMove` open/hold/score ×4 | 15.7–18.1e9  | fallible       |
+
+Identical for every seat, so nothing about seat 1 was special — what differed was that both
+turns were built against the state before either settled, and seat 0's landed first, turning its
+three `vrfAnswer` cells from empty sentinels into real curve points. Seat 1's transaction then
+executed against a heavier map than its budget had been declared for. Sequential play (the e2e,
+and every test before this) never sees it.
+
+**Why the known remedy did not apply.** #21's workaround is to inflate `Transcript.gas`, and it
+works on the **fallible** half only — inflating the guaranteed half is refused at admission with
+`Malformed(FeeCalculation(OutsideTimeToDismiss))`. The oracle-map redesign (#35) had put the
+three resolves wholly in the guaranteed phase, which is exactly where no headroom can be bought.
+Fixing #35 walked into #21's blind spot.
+
+**The fix: weigh the resolve into the fallible phase.** The ledger classes each whole call by
+weight — light ones wholly guaranteed, middling ones split at the checkpoint, heavy ones wholly
+fallible. `resolveBallast` in table.compact adds ten reads of the one `vrfAnswer` cell nothing
+writes after the constructor, before the padding's checkpoint, taking the resolve from ~10e9 to
+~31e9 against `playerMove`'s ~26e9 (measured in the simulator, which now records `gasCost`). All
+seven calls are then fallible: #35's causality rule is satisfied trivially, because no call
+anywhere carries a guaranteed transcript, and #21's remedy covers every call.
+
+The reads are conflict-free (a `Map` lookup binds to the cell, and that cell is written once by
+the constructor), cannot be folded away, and cost no proving time worth the name — they are
+Impact transcript ops, not circuit constraints, so `resolveRoll` stays where it was.
+
+**The threshold is undocumented, so it is asserted rather than assumed.** `buildResolve` in
+`cli/src/fast/assemble.ts` refuses to build a resolve that carries a guaranteed transcript, with
+a message naming this entry. A ledger release that moves the boundary stops fast settlements
+loudly instead of returning them to intermittent rejections.
+
+**Reproduce the measurement without a chain:** `node src/gas-probe.ts <fast table> <operator
+seed> [seat]` in `cli/`, and `contract/src/test/gas-measure.ts` for per-circuit `gasCost`.
+
+**2026-09-23 — the second half was never installed, and the defect came back quieter.** The fix
+above has two halves: the ballast moves the resolves into the fallible phase, and #21's remedy
+then raises the fallible budget. Only the first shipped. #21's remedy is the `MIDNIGHT_GAS_FACTOR`
+patch to `@midnight-ntwrk/compact-js`, which lives in the neighbouring project as a `postinstall`
+script; it was cited here and never ported, so every call in a fast settlement was fallible and
+still declared at its as-if-alone budget. The failure changed shape rather than going away. It
+was no longer a mempool rejection but an INCLUDED transaction whose fallible part failed:
+
+```
+Non guaranteed part of the transaction failed … segments = {0: Ok, 1: OutOfGas, 2: OutOfGas,
+3: OutOfGas, 4: Ok, 5: ReadMismatch, 6: ReadMismatch, 7: ReadMismatch, 8: Ok}
+```
+
+— the three resolves out of gas, the player's holds and score reading answers never written, the
+open applied (so the seat sat at "waiting on operator (roll 1)"). Same trigger as the original
+report: two seats, the other seat's settlement landed first.
+
+A second defect hid it. `mergeAndSettle` awaited `watchForTxData` and discarded the result, so an
+included-but-failed settlement returned its id as success: the player saw "settled on chain", the
+operator recorded the seat as done, and its `closeRound` was refused ("not every seat has
+finished"). Inclusion is not success.
+
+Both fixed:
+
+- `scripts/patch-gas-factor.mjs` in both repos, run by root `postinstall`: fallible budget ×4
+  (`MIDNIGHT_GAS_FACTOR` for server processes; the browser bundle compiles in the default, so
+  rebuild the UI after an install). The guaranteed half is untouched — inflating it is refused.
+- `mergeAndSettle` throws `SettlementFailedError` for anything but `SucceedEntirely`, naming the
+  failed segments. It is fatal to the daemon's retry classifier by identity (its message quotes a
+  hex id, which the classifier's `/502|503|504/` can match by chance), the fold fallback does not
+  resubmit an included transaction, and the queue's `alreadyApplied` still reports a fold whose
+  close alone failed as landed. Tested in `service/src/settlement-status.test.ts`.
+
+**Verify the patch is live**, since `npm ci` wipes it and only the hook restores it: `grep -c
+'PATCHED by' node_modules/@midnight-ntwrk/compact-js/dist/*/effect/ContractExecutable.js` must
+print 1 per file. In the browser bundle the helper is inlined and renamed; look for
+`partitionTranscripts` followed by `.map(([e,t])=>` and `bytesDeleted*`.
+
+**What happens to a player it strands (operator policy, not contract).** A settlement that fails
+this way can leave the seat on chain at one of the operator's stages (asked, unanswered). On a
+fast table the contract lets anyone eliminate it past the deadline — and must: that waiver is
+what makes switching to the on-chain path to re-roll a disliked roll self-defeating, so a contract
+shield there would let any losing player void a game. So the protection is the operator's. It
+records the failure durably (`TableRecord.settlementFailures`), eliminates nobody on that table,
+and after `roundDeadline + tableTimeoutSecs` voids it through `abortTable`'s operator-stalled
+branch (full stakes, no rake), after which its terminal pass redeems every seat. The ops
+`/tables` view publishes `operatorFaultSeats`; the table page explains the void and its rescue
+panel never offers the stranded seat's elimination, offering the permissionless void instead
+once the grace has passed. Residuals: a custom client can still eliminate the seat (which also
+closes the void), and a settlement that fails AFTER the operator's answer landed leaves the seat
+owing a move, which is eliminable and not covered.
+
+## 37. ledger 9.1: a fast settlement built before another seat's landed fails `ran out of gas budget` — **fixed (one settlement in flight per table; resolves rebuilt on the live state)**
+
+**Found 2026-11-09** on the mainnet-version devnet (node 2.1.101, ledger 9.1.0.1), table
+`00e09cfe…`, a person against the practice bot. Both seats played round 0 at once and scored a
+second apart; both settlements were put in block 1054. Seat 1's applied. Seat 0's was included
+**partial**: the node's per-segment verdict was
+
+```
+segments = [0: ok, 1: ran out of gas budget, 2: ran out of gas budget, 3: ran out of gas budget,
+            4: ok, 5: ok, 6: mismatch between expected (<[-, 2a09d7…]>) and actual (<[ff, -, 01, -, 01]>) read, …]
+```
+
+Segments 1–3 are the operator's three `resolveRoll`s; the player's moves after them failed only
+because the answer cells they read still held `noAnswer()`. The seat was recorded as an operator
+fault and the table voided after the grace, as designed — but every two-seat round where both
+players are quick would end this way.
+
+**Cause.** Ledger 9.1 holds a fallible transcript's DECLARED gas to the state the transaction
+executes against: in a probe, a join declared with `bytesWritten`/`bytesDeleted` 1 or 16 above the
+actual passed and 64 or 200 above was included and failed `ran out of gas budget` (so the x4
+safety factor of #36's era is applied to the two time dimensions only). A fast turn's resolves are
+built when each roll is answered, on the state the player's turn opened on. When another seat's
+settlement lands first, the `vrfAnswer` map the resolve writes into is no longer the one it
+declared against (its three cells moved), and the declaration is off by more than the ledger
+allows. The player's parts, which write only their own seat's cells, were not affected (4 and 5
+passed).
+
+Ledger 8 did not check this (two seats settling in one block worked, 2026-10-31), which is why
+nothing in the channel guarded against it.
+
+**Fix** (`service/src/fast-channel.ts`, `chain.ts fastResolvesOn`, `keyed-lock.ts`,
+`cli/src/fast/assemble.ts buildResolveFor`):
+
+1. **One settlement in flight per table.** The settlement callback runs under a per-table lock
+   (`KeyedLock`), so the second seat's is built once the first is in a block, on the state the
+   first left. Lanes still serialise per wallet underneath; the lock holder never waits on another
+   lane, so the two cannot deadlock.
+2. **Resolves rebuilt on the live state when needed.** Inside the lock, `fastResolvesOn` merges the
+   chain's state with the table's journal (yacht-merge.ts) and compares every `vrfAnswer` cell but
+   the seat's own between that and the state roll 1 was answered on. Same cells, same gas: the
+   recorded parts go in as they are (the common case: no extra proofs). Otherwise each resolve is
+   rebuilt from the answer's inputs — the blinded point and round, read from the cell the recorded
+   resolve wrote — on the live state, each on the previous one's post-state, and proved again
+   (~1 s each on the devnet). Same inputs give the same answer and the same (derived-nonce) DLEQ;
+   only the declaration changes. The player's state is never used for the rebuild, so a client
+   cannot steer it.
+3. **The folded close and the journal use the merged state.** The close that completes a round is
+   now built on the live state with this seat's turn, not on the player's claim alone (which shows
+   no other seat's settlement since its turn opened), and that merged state is what the head
+   journals as the settlement's post-state.
+
+**Found on the way:** `yacht-merge.ts` edited the per-seat maps at the ledger-8 paths (`[2,1..3]`);
+the ledger-9 contract has them at `[2,0..2]` (and `vrfAnswer` at `[2,3]`). The merge's own
+check caught the mismatch and returned null on every call — silently, so every round close on the
+head declined ("the head does not show every seat in; the tick closes it") and waited for
+finality. The paths are now held to the compiled contract by a test that runs on every ledger; the
+ledger-8 fixture test stays skipped until a ledger-9 round is captured. The merge also carries
+each seat's three answer cells, which the rebuild in (2) depends on.
+
+**The second hazard, found by the fix's first run (2026-11-10, table `a84a5605…`).** Rounds 0–11
+all settled -- the second seat's resolves rebuilt each round, both seats' scores in consecutive
+blocks. Round 12 failed for the person's seat with a different verdict:
+
+```
+segments = [0: ok, 1: ok, 2: ok, 3: ok, 4: ok, 5: ok, 6: ok, 8: ok, 10: ran out of gas budget]
+```
+
+The resolves and every move passed; the player's FINAL score alone ran out of budget. That is the
+one move that writes `seatSecretRevealed` -- a map that was empty until a seat finished. The bot
+finished first, so the map the person declared against (empty) and the one the score executed
+against (one entry) differed in size by more than the ledger allows. The same rule as the
+resolves, on a map the operator cannot rebuild for the player. **Contract fix** (table.compact,
+pack 0.7.1): `start` writes `noSecret()` -- a 32-byte tag no seat secret can be -- into every
+seat's cell, as it already writes `noAnswer()` into the answer cells, so the final score
+overwrites a cell of the same size whatever the other seats have revealed. The verifiers read the
+map through `revealedSeatSecret` (reveal.ts), which takes the tag as "not revealed".
+
+**The third failure, and the measurement that explained all of them (2026-11-10, table
+`183b0cb0…`, on 0.7.1).** Rounds 0–4 settled; in round 5 the person's OPEN (segment 4) ran out of
+budget -- a write to its own `seatTurn` cell, pre-populated since the start. The only change
+between build and execution was the bot's `seatTurn` cell in the same map: its hold bits, a few
+bytes. So "within a few %" was wrong, and pre-populating maps cannot cover values that change
+every round. Three joins on the devnet, one dimension at a time, gave the rule:
+
+| declared                       | verdict                               | fee       |
+| ------------------------------ | ------------------------------------- | --------- |
+| `bytesWritten` +200            | SucceedEntirely                       | 0.47 DUST |
+| `bytesDeleted` +64             | FailFallible, `ran out of gas budget` | —         |
+| `bytesDeleted` ×0 (claim none) | SucceedEntirely                       | 0.78 DUST |
+
+**The budget a fallible segment runs under is computed from its declaration, with declared
+deletes refunded.** Over-declaring writes buys headroom; over-declaring deletes shrinks the budget
+below the real cost; declaring no deletes forgoes the refund and always lands. Every earlier
+"+64/+200 fail" was the delete pad, not the write pad. Both Yacht hazards above were writes whose
+re-declared map node had changed size -- which the ledger would have tolerated had the declaration
+carried headroom and claimed no refund.
+
+**Policy, in `scripts/patch-gas-factor.mjs` (both repos, baked into the website bundle at build):**
+readTime/computeTime ×4 (as before), **`bytesWritten` + 512, `bytesDeleted` × 0**. Knobs:
+`MIDNIGHT_GAS_FACTOR`, `MIDNIGHT_GAS_WRITE_PAD`, `MIDNIGHT_GAS_DELETE_PAD`,
+`MIDNIGHT_GAS_DELETE_FACTOR`. The largest drift seen was ~400 bytes (a seat's three answer cells
+filling in round 0); the cost is roughly a third of a DUST more per segment. The operator-side
+lock and rebuild, and the 0.7.1 pre-population, stay: they make the common case exact and the
+padding a margin rather than the mechanism.
+
+The rule, for future contract work: a player's part is built on the state its turn opened on and
+executes after whatever landed meanwhile; under ledger 9.1 its declared bytes must carry headroom
+for every cell another seat can change in the maps it writes, and it must not claim a delete
+refund it may not get. Maps the player path writes are pre-populated at `start` so that no part
+ever grows one.

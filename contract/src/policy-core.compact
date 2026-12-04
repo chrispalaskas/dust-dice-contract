@@ -33,7 +33,6 @@
 //
 //   forcedEntropy         a player still cannot choose their per-round entropy
 //   entropyKeyCommitment  a seat's join-time authorisation key
-//   seedCommitmentOf      the operator's commit-reveal
 //   mixEntropy            folds the FROZEN round digest into a seat's entropy
 //   firstRoll             roll 1, with no mask to latch
 //   rerollUnderMask       rolls 2 and 3, under a mask the PLAYER supplied
@@ -100,18 +99,6 @@ export struct EntropyContext {
  */
 export pure circuit entropyKeyCommitment(tableId: Bytes<32>, sk: Bytes<32>): Bytes<32> {
   return transientHash<Vector<3, Bytes<32>>>([pad(32, "dust-dice:v1:entkey"), tableId, sk]) as Bytes<32>;
-}
-
-/**
- * The operator's commitment to its roll seed, made before any player exists.
- *
- * `tableId` IS PART OF THE COMMITMENT, and here it is a real security property rather than a
- * tidiness one. `settle` reveals the seed by design. If the same seed were ever reused for two
- * tables, both would carry the SAME commitment, and the first table's settlement would hand any
- * observer the second, still-live table's entire future randomness.
- */
-export pure circuit seedCommitmentOf(tableId: Bytes<32>, seed: Bytes<32>): Bytes<32> {
-  return persistentHash<Vector<3, Bytes<32>>>([pad(32, "dust-dice:v1:seed"), tableId, seed]);
 }
 
 /**

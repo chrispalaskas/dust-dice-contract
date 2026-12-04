@@ -144,17 +144,6 @@ export function entropyKeyCommitmentTs(tableId: Uint8Array, sk: Uint8Array): Uin
   return poseidonBytes(VEC3_BYTES32, [pad(32, TAG_ENTROPY_KEY), tableId, sk]);
 }
 
-/**
- * Mirror of `seedCommitmentOf`: the operator's `H("seed", tableId, seed)`.
- *
- * `tableId` is inside the hash so that a seed reused at two tables does not give both the same
- * commitment -- the first table's settlement would otherwise publish the second's future
- * randomness. See the circuit's doc comment.
- */
-export function seedCommitmentTs(tableId: Uint8Array, seed: Uint8Array): Uint8Array {
-  return persistentHash(VEC3_BYTES32, [pad(32, TAG_SEED), tableId, seed]);
-}
-
 export const TAG_INVITE = 'dust-dice:v1:invite';
 const VEC2_BYTES32 = new CompactTypeVector(2, BYTES32);
 

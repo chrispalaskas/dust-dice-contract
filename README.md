@@ -8,17 +8,18 @@ protocol documentation. The operator service and the web UI live in a separate, 
 "Yahtzee" is a trademark of Hasbro. This project is not affiliated with or endorsed by Hasbro and
 uses the word only to describe the style of play.
 
-> **Local devnet / testnet only.** Nothing here is audited or production-ready. Never deploy it
-> with real value.
+> **Free play only.** These contracts run on Midnight mainnet at https://dustdice.xyz as free
+> play: nothing is staked and nothing is won. Nothing here is audited or production-ready. Never
+> deploy it with real value.
 
 ## What is here
 
-| Path        | What                                                                                                                                                                                                                       |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `contract/` | `table.compact` (one deployment per table: stakes, seats, rolls, scoring, settlement), `lobby.compact` (a registry), the shared modules, TypeScript mirrors of every hash and rule, the witnesses, and 199 simulator tests |
-| `api/`      | Contract-interaction plumbing: providers, wallet helpers, bech32, pure game rules. `./node` is Node-only                                                                                                                   |
-| `verifier/` | `npm run verify -- <table address>` — re-derives every roll and score of a finished table from the indexer's record, the revealed VRF key and each seat's revealed secret                                                  |
-| `docs/`     | The protocol: `table-interface.md` (start here), `security-review.md`, `client-rules.md`, the circuit notes, and `bugs-found.md`, a log of 30 upstream defects met while building on the ledger-9 line                     |
+| Path        | What                                                                                                                                                                                                                        |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contract/` | `table.compact` (one deployment per table: stakes, seats, rolls, scoring, settlement), `lobby.compact` (a registry), the shared modules, TypeScript mirrors of every hash and rule, the witnesses, and 300+ simulator tests |
+| `api/`      | Contract-interaction plumbing: providers, wallet helpers, bech32, pure game rules. `./node` is Node-only                                                                                                                    |
+| `verifier/` | `npm run verify -- <table address>` — re-derives every roll and score of a finished table from the indexer's record, the revealed VRF key and each seat's revealed secret                                                   |
+| `docs/`     | The protocol: `table-interface.md` (start here), `security-review.md`, `client-rules.md`, the circuit notes, and `bugs-found.md`, a log of the upstream defects met while building on the ledger-9 line                     |
 
 ## Build
 
@@ -29,8 +30,10 @@ npm run typecheck && npm test
 ```
 
 The compiled output (`contract/src/managed/`, ~180 MB with prover keys) is not committed; the
-**build fingerprint** — the hash of the nine verifier keys — is what a deployed table pins, so a
-release is reproducible by compiling the tagged source with the pinned compiler.
+**build fingerprint** — a hash of every verifier key a game deploys (Yacht: the table's nine and
+the lobby's two; Backgammon: its eight and the lobby's two) — is what the operator records against
+each table it opens and checks before driving it, so a release is reproducible by compiling the
+tagged source with the pinned compiler.
 
 ## Trust model, in one paragraph
 
@@ -60,7 +63,7 @@ The three workspaces publish to npm under the `@dust-dice` scope, in dependency 
 same version as the git tag:
 
 ```sh
-npm publish -w contract   # no internal deps; ships dist/ with keys+ZKIR for table and lobby (~57 MB)
+npm publish -w contract   # no internal deps; ships dist/ with keys+ZKIR for every deployable (~70 MB)
 npm publish -w api        # ships dist/ and src/
 npm publish -w verifier   # ships dist/ (with the `dust-dice-verify` bin) and src/
 ```
@@ -68,11 +71,14 @@ npm publish -w verifier   # ships dist/ (with the `dust-dice-verify` bin) and sr
 `publishConfig.access: public` is set on each, so no flag is needed. Versions cannot be reused
 once published, so check `npm pack -w <ws> --dry-run` first.
 
-**Releases publish from CI.** Pushing a `v*` tag runs `.github/workflows/release.yml`, which
-compiles with proving keys, builds, tests, and publishes every package whose version is not on
-the registry yet — through npm's trusted publishing (OIDC), so no token lives anywhere. Each
-package on npmjs.com needs a trusted publisher configured once: this repository, workflow
-`release.yml`.
+**Releases are meant to publish from CI.** Pushing a `v*` tag runs
+`.github/workflows/release.yml`, which compiles with proving keys, builds, tests, and publishes
+every package whose version is not on the registry yet — through npm's trusted publishing (OIDC),
+so no token lives anywhere. Each package on npmjs.com needs a trusted publisher configured once:
+this repository, workflow `release.yml`. **That is not configured yet**: the v0.8.2 run built and
+tested, then npm refused the upload (`E404` on the `PUT`). Until it is, publish the tarballs by
+hand: `npm pack -w <ws> --pack-destination ./packs`, then `npm publish ./packs/<file>.tgz` (the
+leading `./` matters: without it npm reads `packs/x.tgz` as a GitHub repository).
 
 ## Built on Midnight
 

@@ -1,10 +1,11 @@
 # Backgammon
 
-The second Dust Dice game. Two seats, one flat pot, Yacht's dust dice. The winner takes the
+The second Dust Dice game. Two seats, one flat pot, and dice the two players make between them
+(Yacht's byte ladder, two dice at a time). The winner takes the
 pot less a 1% rake — except at a practice table, which pays no winner ([below](#practice-tables)).
 There is no doubling cube and there are no gammons: a win is a win.
 
-**This is the ledger-9 build** (branch `ledger-9`). Every roll hashes a secret from **each
+**This is the ledger-9 build** (on `main`). Every roll hashes a secret from **each
 player** and nothing of the operator's: no VRF, no seed, no operator in the dice at all. Board,
 rules and exits are the ledger-8 build's; the turn and the opening are new.
 
@@ -151,8 +152,9 @@ A player cannot stall its way into a refund: once one share is in, silence is an
 The constructor's last argument, `house: UserAddress` (sealed as `house`), makes a practice
 table when it is not all zero: the site's bot deploys it and sits as `house`, and a person plays
 it. The person's stake is a fee for the DUST the house spends on their game, and the bot must
-never gain or lose NIGHT. Argument order: `(id, stake, rakeTo, seedCommit, moveTimeout,
-tableTimeout, invite, house)`; all zero is an ordinary table, unchanged.
+never gain or lose NIGHT. Argument order: `(id, stake, rakeTo, moveTimeout,
+tableTimeout, invite, houseAddr)`; all zero is an ordinary table, unchanged. There is no seed or
+key argument: Backgammon has no operator randomness (the two players' secrets make every roll).
 
 Every send of a stake goes through `payeeOf` (`backgammon.compact` section 7): a stake recorded
 at `house` goes back to it, exactly `tier`; any other goes to the rake address, whole. So:

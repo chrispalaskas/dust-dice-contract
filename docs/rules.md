@@ -11,7 +11,10 @@ straight", "stand on the first roll"); it decides your holds **once, on your fir
 and those holds stand for both rerolls. The scoring **category is yours to choose after you
 see the final dice**. Upper-section bonus: +35 when
 your six upper categories total 63+. Extra fives of a kind: +100 each while your Five of a Kind
-box holds 50, with the standard joker placement rules.
+box holds 50, with the standard joker placement rules: a further five of a kind must go in
+its matching upper box if open; if that is filled, any open lower box scores its full value
+(Full House 25, Small Straight 30, Large Straight 40); if only upper boxes remain, one at face
+value. It cannot be burned for 0, and the +100 bonus is paid only while the box holds 50.
 
 ## Stakes and payout
 
@@ -20,9 +23,11 @@ box holds 50, with the standard joker placement rules.
 - **The winner takes 99% of the pot.** 1% (rounded down; the rounding remainder stays with
   the winner) goes to the table operator's rake address, which is fixed at table creation and
   publicly visible on-chain.
-- **Ties never split the pot.** Highest total wins; if tied, the player who reached that
-  total earliest in the game wins; if still tied, the lowest seat number (earliest to join)
-  wins. This is deterministic and enforced by the contract.
+- **Ties never split the pot.** Highest total wins; if tied, a finished card beats an
+  unfinished one; if still tied, the lower seat number (the earlier to join) wins. In a full
+  game every finisher completes in the same round, so between two finished cards the seat
+  number decides. Deterministic and enforced by the contract; the table page says which rule
+  decided a tied game.
 
 ## Fees, and two warnings your wallet will thank you for
 

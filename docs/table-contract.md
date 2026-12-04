@@ -121,6 +121,12 @@ merged positionally, and only one of the two could be the settlement verifier. T
 Cost: ten conditional selects, measured before being accepted because the resolve circuits sit at
 the SRS ceiling.
 
+> **Superseded 2026-09-18.** The SRS ceiling described here is not real: k=16 and k=17
+> circuits prove and land on this same stack, because the proof server downloads any
+> published degree on demand (k=0..25). See [srs-ceiling.md](srs-ceiling.md). What the
+> ceiling cost is still right as a COST — about five seconds per step of k per call — so
+> the decisions below remain reasonable trade-offs; they were not forced.
+
 ### Residual, and it GREW
 
 A seed-knowing player with interactive holds can compute roll 2 and roll 3 for **all 32 hold

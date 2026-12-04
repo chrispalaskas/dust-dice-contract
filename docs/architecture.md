@@ -117,6 +117,12 @@ roll, and the resolve split doubles that. Full-game settlement (c) is likewise d
 at ≈19 000 extrapolated instructions it is far beyond k=15, and the SRS ceiling is not a
 performance limit that better hardware relieves.
 
+> **Superseded 2026-09-18.** The SRS ceiling described here is not real: k=16 and k=17
+> circuits prove and land on this same stack, because the proof server downloads any
+> published degree on demand (k=0..25). See [srs-ceiling.md](srs-ceiling.md). What the
+> ceiling cost is still right as a COST — about five seconds per step of k per call — so
+> the decisions below remain reasonable trade-offs; they were not forced.
+
 ## Randomness — commit–reveal, never committed outcomes
 
 - No on-chain randomness: the kernel exposes block-time _predicates_ only (verified in the
@@ -184,8 +190,9 @@ circuit asserts `q * 100 + r == pot && r < 100`. The remainder `r` goes to the *
 ## Ties
 
 No pot splitting (that needs division again). Deterministic tie-break, stated in the site
-rules: highest total wins; on a tie, earliest player to have reached the winning total; else
-lowest seat index.
+rules: highest total wins; on a tie, a finished card beats an unfinished one; else the lowest
+seat index. (This said "earliest to reach the winning total" under the old seat cursor; with
+simultaneous rounds every finisher completes in the same round, so the seat index decides.)
 
 ## Contracts
 

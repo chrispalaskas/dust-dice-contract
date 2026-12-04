@@ -5,7 +5,7 @@ the real proof server on the local devnet, settled with the winner and the rake 
 contract's own custody, and then re-verified from the chain log by a program that was given
 nothing but the table's address.
 
-Driver: [`cli/`](../cli/README.md). Reproduce with `npm run demo -w cli`, then
+Driver: `cli/` in the private app repo (its `README.md`). Reproduce with `npm run demo -w cli`, then
 `npm run verify -w cli -- <table-address>`.
 
 > **TWO RUNS ARE RECORDED HERE, NEWEST FIRST.** **Run 2** (2026-09-01) is the current design:
@@ -13,6 +13,12 @@ Driver: [`cli/`](../cli/README.md). Reproduce with `npm run demo -w cli`, then
 > model with pre-declared hold policies, kept unedited below as the record of how the design got
 > here — its section numbers (§1–§7) belong to it alone. Where the two disagree, Run 2 is
 > current.
+
+> **Superseded 2026-09-18.** The SRS ceiling described here is not real: k=16 and k=17
+> circuits prove and land on this same stack, because the proof server downloads any
+> published degree on demand (k=0..25). See [srs-ceiling.md](srs-ceiling.md). What the
+> ceiling cost is still right as a COST — about five seconds per step of k per call — so
+> the decisions below remain reasonable trade-offs; they were not forced.
 
 ## Environment
 

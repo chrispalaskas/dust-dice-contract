@@ -101,7 +101,11 @@ may answer whenever it likes, and the player keeps the time it had.
   (`pinTime`). Whoever sends the credit can shorten the measured wait by up to that much, so the
   bonus cancels it: a seat is never credited less than it waited. (At 60 s, an operator could keep
   59 s of a player's wait: popper re-review C043.) An honest credit over-credits by up to 120 s,
-  which only lengthens the round. The wait is measured to the credit, not to the answer.
+  which only lengthens the round. The wait is measured from the mark to the credit, not to the
+  answer. **A mark is pinned the same way, so a player can back-date its own mark by up to
+  119 s**: with an honest credit after it, the seat gains up to about 240 s more than it waited
+  (popper-audit-2, `contract/src/test/popper2-seat-clock.test.ts`). It lengthens only that seat's
+  own round, never past the cap below, and only after an on-chain ask.
 - **The cap.** A seat's deadline is never credited past `roundDeadline + tableTimeoutSecs - 240 s`,
   so the operator always has at least the 240 s timeout floor to answer the last possible ask
   before `abortTable`'s operator-stalled grace expires (Finding A stays closed).
